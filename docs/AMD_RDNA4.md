@@ -1,8 +1,9 @@
-# R9700 / RX 9070 / RX 9060 XT: Maya HIP
+# R9700 / RX 9070 / 9060 XT / 7600 XT: Maya HIP
 
-The Linux HIP installer accepts RX 7900 XT/XTX (`gfx1100`), RX 9050 / 9060 XT
-(`gfx1200`, the same RDNA4 wave32 family as `gfx1201`) and RX 9070 /
-Radeon AI PRO R9700 (`gfx1201`). It uses one GPU, text input, and system ROCm 7.
+The Linux HIP installer accepts RX 7900 XT/XTX (`gfx1100`), RX 7600 / 7600 XT
+(`gfx1102`), RX 9050 / 9060 XT (`gfx1200`, the same RDNA4 wave32 family as
+`gfx1201`, with its own GLM hipBLASLt tables at versions `100202` and `100401`)
+and RX 9070 / Radeon AI PRO R9700 (`gfx1201`). It uses one GPU, text input, and system ROCm 7.
 The shared backend changes come from the upstream engine
 [`d5ea713`](https://github.com/Niko1221/Strata/tree/d5ea7133741e67743c0e886bb426c0ce8d69cf6c).
 The R9700 runs the full model (Maya-S, about 20 tok/s answers and 490-560 tok/s
@@ -16,10 +17,10 @@ Use the KFD GPU number printed by setup; the example machine has a 7900 XT
 at GPU 0 and an R9700 at GPU 1. Setup chooses the supported card with the most
 VRAM when `--gpu` is omitted. See [AMD_MAYA.md](AMD_MAYA.md) for model setup.
 
-## One binary, three code targets
+## One binary, several code targets
 
 Setup compiles the architectures of the chosen cards (a 7900 XT + R9700: `gfx1100;gfx1201`); a manual build can
-name all three, `gfx1100;gfx1201;gfx1151`. CMake also accepts space-separated
+name all supported targets, `gfx1100;gfx1102;gfx1200;gfx1201;gfx1151`. CMake also accepts space-separated
 lists and architecture feature suffixes. The runtime strips the feature suffix
 and checks exact membership in the compiled list, then requires wave32.
 Its diagnostics print the actual architecture and the compiled targets.
@@ -36,7 +37,7 @@ cmake -S . -B build-multi -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DMAYA_ENABLE_HIP=ON -DMAYA_ENABLE_CUDA=OFF \
   -DMAYA_NATIVE_EXPERTS=ON -DMAYA_PREFILL_MMQ=ON \
   -DMAYA_BUILD_TESTS=OFF \
-  '-DCMAKE_HIP_ARCHITECTURES=gfx1100;gfx1201;gfx1151' \
+  '-DCMAKE_HIP_ARCHITECTURES=gfx1100;gfx1102;gfx1200;gfx1201;gfx1151' \
   -DCMAKE_HIP_COMPILER="$maya_rocm_root/llvm/bin/clang++" \
   -DCMAKE_HIP_COMPILER_ROCM_ROOT="$maya_rocm_root" \
   -DCMAKE_PREFIX_PATH="$maya_rocm_root" \
@@ -73,11 +74,13 @@ permutations to CPU references. Six setup tests and five architecture-parser
 tests pass. Selecting the uncompiled gfx1036 iGPU is refused before a kernel
 launch. CUDA was not compile-checked because the test host has no `nvcc`.
 
-The copied gfx1201 hipBLASLt tables match versions `100202` and `100500`.
-They serve the inherited tuning loader. Maya's GLM prompt projections can now
-use the separate `gfx1201-glm-hipblaslt-100202.txt` table through that loader;
-shapes without a tuned row continue through hipBLAS. Its quantized expert path
-still uses GGML MMQ.
+The copied gfx1201 hipBLASLt tables match versions `100202` and `100500`; the
+gfx1200 ones `100202` and `100401` (the latter tuned on an RX 9060 XT) and the
+gfx1102 one `100401` (RX 7600 / 7600 XT). They serve the inherited tuning
+loader. Maya's GLM prompt projections can now use the separate
+`<arch>-glm-hipblaslt-<version>.txt` tables through that loader; shapes without
+a tuned row continue through hipBLAS. Its quantized expert path still uses GGML
+MMQ.
 
 ## v1.1.29 R9700 Validation (2026-10-26)
 

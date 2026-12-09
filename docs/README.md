@@ -20,8 +20,8 @@ Every page in this folder, by what you want to do. Back to the [README](../READM
 
 ## Platforms and hardware
 
-- [AMD_MAYA.md](AMD_MAYA.md): the Linux HIP build for RX 7900 XT / XTX, R9700 / RX 9070 and Strix Halo / Gorgon Halo.
-- [AMD_RDNA4.md](AMD_RDNA4.md): the HIP installer path for RX 9070 and Radeon AI PRO R9700 (`gfx1201`).
+- [AMD_MAYA.md](AMD_MAYA.md): the Linux HIP build for RX 7600 / 7600 XT, RX 7900 XT / XTX, RX 9050 / 9060 XT, R9700 / RX 9070 and Strix Halo / Gorgon Halo.
+- [AMD_RDNA4.md](AMD_RDNA4.md): the HIP installer path for RX 9050 / 9060 XT (`gfx1200`), RX 9070 and Radeon AI PRO R9700 (`gfx1201`); RX 7600 / 7600 XT (`gfx1102`) is covered in AMD_MAYA.md.
 - [AMD_EXPERT_KERNELS.md](AMD_EXPERT_KERNELS.md): which RDNA decode expert kernel the HIP dispatcher picks for each architecture.
 - [AMD_UPSTREAM.md](AMD_UPSTREAM.md): an audit of the AMD backend changes shared with another project.
 - [MI50_VALIDATION.md](MI50_VALIDATION.md): the experimental AMD Instinct MI50 (`gfx906`) source build.

@@ -1,4 +1,4 @@
-# Maya on RX 7900 XT / XTX, 7600 XT, 9060 XT, R9700 / RX 9070 and Strix Halo / Gorgon Halo
+# Maya on RX 7600 XT, 9060 XT, 7900 XT / XTX, R9700 / RX 9070 and Strix Halo / Gorgon Halo
 
 This branch adds a Linux HIP build and installer path for Maya's GLM-5.3-Flash
 engine on `gfx1100`, `gfx1102` (RX 7600 / 7600 XT), `gfx1200` (RX 9050 / 9060 XT), `gfx1201` and `gfx1151` (Strix Halo, Gorgon Halo). It uses one GPU, or two supported GPUs that split the
@@ -23,7 +23,7 @@ refused by default; `MAYA_HIP_ALLOW_ROCM6=1` lets setup go on with a warning. Th
 
 **Ubuntu's own ROCm packages: the rocWMMA headers.** Ubuntu's `librocwmma-dev` (seen with 7.1.0-0ubuntu1) ships
 `rocwmma.hpp` but not the `internal/` headers it includes, so the HIP build for a card with matrix cores (`gfx1100`,
-`gfx1201`, `gfx1151`) stops at `internal/accessors.hpp`, and no other Ubuntu package has that file. rocWMMA is
+`gfx1102`, `gfx1200`, `gfx1201`, `gfx1151`) stops at `internal/accessors.hpp`, and no other Ubuntu package has that file. rocWMMA is
 headers only: take the header tree of the same version from AMD's `ROCm/rocWMMA` repository (the tag that matches the
 package, e.g. `rocm-7.1.0`), put it in `~/.local/include/rocwmma`, and run the setup with
 `CPLUS_INCLUDE_PATH=~/.local/include` set (for example `CPLUS_INCLUDE_PATH=$HOME/.local/include ./maya.sh --backend hip

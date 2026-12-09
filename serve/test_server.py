@@ -2579,6 +2579,44 @@ class VisionFootprint(unittest.TestCase):
         self.assertIn("--measure", run.call_args[0][0])
 
 
+class VisionCpuFallback(unittest.TestCase):
+    """"gpu": false (the CPU fallback when the model cannot lend the encoder its memory) starts the encoder without
+    --gpu and with no GPU visible; "gpu": 0 is GPU 0 and keeps --gpu."""
+
+    def test_false_is_the_cpu(self):
+        from serve.server import Vision
+        v = Vision({"exe": "maya-vision", "mmproj": "mmproj-F16.gguf", "gpu": False, "max_tokens": 2048},
+                   env={"CUDA_VISIBLE_DEVICES": "0"}, start=False)
+        self.assertEqual(v.args, ["maya-vision", "--mmproj", "mmproj-F16.gguf", "--max-tokens", "2048"])
+        self.assertEqual(v.env["CUDA_VISIBLE_DEVICES"], "")
+
+    def test_zero_is_gpu_zero(self):
+        from serve.server import Vision
+        v = Vision({"exe": "maya-vision", "mmproj": "mmproj-F16.gguf", "gpu": 0},
+                   env={"CUDA_VISIBLE_DEVICES": "0"}, start=False)
+        self.assertEqual(v.args, ["maya-vision", "--mmproj", "mmproj-F16.gguf", "--gpu"])
+        self.assertEqual(v.env, {"CUDA_VISIBLE_DEVICES": "0"})
+
+    def test_no_gpu_key_hides_the_gpus_and_keeps_the_rest(self):
+        # Value: protects=a vision entry with no "gpu" gets no --gpu and an env with only CUDA_VISIBLE_DEVICES
+        #   blanked (PATH and the rest kept; the caller's dict and os.environ untouched; env=None starts from
+        #   os.environ); fails_when=the else-branch builds a fresh {"CUDA_VISIBLE_DEVICES": ""} (the encoder loses
+        #   PATH / LD_LIBRARY_PATH), writes into the caller's env, or skips the missing key / env=None case;
+        #   why_new=test_false_is_the_cpu passes an env holding only the CUDA key and never a missing key or None;
+        #   seam=none; no_claim=main()/vision_plan wiring, the subprocess actually seeing no GPU
+        from unittest import mock
+        from serve.server import Vision
+        given = {"CUDA_VISIBLE_DEVICES": "0", "PATH": "/x"}
+        v = Vision({"exe": "maya-vision", "mmproj": "mmproj-F16.gguf"}, env=given, start=False)
+        self.assertEqual(v.args, ["maya-vision", "--mmproj", "mmproj-F16.gguf"])
+        self.assertEqual(v.env, {"CUDA_VISIBLE_DEVICES": "", "PATH": "/x"})   # (what _start hands Popen)
+        self.assertEqual(given, {"CUDA_VISIBLE_DEVICES": "0", "PATH": "/x"})
+        with mock.patch.dict("os.environ", {"CUDA_VISIBLE_DEVICES": "3", "PATH": "/y"}):
+            v = Vision({"exe": "maya-vision", "mmproj": "mmproj-F16.gguf", "gpu": None}, start=False)
+            self.assertEqual((v.env["CUDA_VISIBLE_DEVICES"], v.env["PATH"]), ("", "/y"))
+            self.assertEqual(os.environ["CUDA_VISIBLE_DEVICES"], "3")
+
+
 class VisionRoomOnDemand(unittest.TestCase):
     """Inkling 2's encoder (maya-ik2 lends no memory): started when a picture arrives - on the GPU while its free
     memory holds the encoder, else on the CPU with no GPU visible - and ended once the request's pictures are read."""
@@ -3360,6 +3398,27 @@ class EngineEndTests(unittest.TestCase):
         self.assertIn("The lines above in its log name it", n)
         self.assertIn("out of RAM", self.note("maya ds4 serve: prompt read: 38 tokens in 5.3 s\n", returncode=-9))
 
+    def test_an_engine_that_stops_itself_names_why_not_ram(self):
+        # #1306: maya-ik2's own stop (exit 1) was read as a lack of RAM
+        n = self.note("[maya] done: 47 tokens in 4 s (19.8 tok/s)\nmaya-ik2: expert cache: no slot free\n", returncode=1)
+        self.assertIn("stopped itself with an error", n)
+        self.assertIn("Its log line: maya-ik2: expert cache: no slot free", n)
+        self.assertNotIn("out of RAM", n)
+        self.assertIn("out of RAM", self.note("[maya] done: 47 tokens in 4 s (19.8 tok/s)\n", returncode=1))
+
+    def test_a_crash_is_not_read_as_ram(self):
+        # #1533: Windows' access violation (0xC0000005, as Popen gives it or as a signed int) and Linux' SIGSEGV
+        tail = "[maya] reading the prompt: 12,288 tokens, 40 s so far\n"
+        for rc in (3221225477, -1073741819):
+            n = self.note(tail, returncode=rc)
+            self.assertIn("crashed with an access violation (0xC0000005)", n)
+            self.assertIn("Its last log line: [maya] reading the prompt: 12,288 tokens, 40 s so far", n)
+            self.assertNotIn("out of RAM", n)
+        n = self.note("", returncode=-11)
+        self.assertIn("crashed with a segmentation fault (SIGSEGV)", n)
+        self.assertNotIn("out of RAM", n)
+        self.assertIn("out of RAM", self.note(tail, returncode=-9))   # (Linux' out-of-memory killer)
+
     def test_end_ahead_of_done_marks_the_engine_ended_before_the_request_ends(self):
         import io
         import queue
@@ -3436,6 +3495,162 @@ class Ds4OneGpuSwitchNote(unittest.TestCase):
         self.assertIsNone(note({**self.CFG, "backend": "cuda"}, env))                 # NVIDIA: the path they belong to
         self.assertIsNone(note({**self.CFG, "gpu": "0,1"}, env))                      # two GPUs
         self.assertIsNone(note({**self.CFG, "exe": "/x/maya-mm3"}, env))             # another model
+
+
+class GlmQuotedReasoning(unittest.TestCase):
+    def test_chat_completion_preserves_reasoning_boundary(self):
+        tok = LiteralSpecials.GlmTok()
+        template = ChatTemplate(ROOT / "serve/glm5_chat_template.jinja")
+        answer = "Final answer shows `<think>` as syntax."
+        for reasoning in ('Refer to `</think>` and "</think>" in the explanation.',
+                          'The user said "show a literal tag."'):
+            with self.subTest(reasoning=reasoning):
+                engine = MockEngine(tok, reasoning + "</think>" + answer, max_context=CTX)
+                httpd = serve(Service(engine, tok, template), port=0)
+                try:
+                    for stream in (True, False):
+                        with self.subTest(stream=stream):
+                            body = {"model": "m", "messages": [{"role": "user", "content": "Explain"}],
+                                    "stream": stream, "reasoning_effort": "high"}
+                            req = urllib.request.Request(
+                                f"http://127.0.0.1:{httpd.server_address[1]}/v1/chat/completions",
+                                data=json.dumps(body).encode(), headers={"Content-Type": "application/json"},
+                            )
+                            with urllib.request.urlopen(req, timeout=10) as response:
+                                if stream:
+                                    choices = [
+                                        json.loads(line[6:])["choices"][0] for line in response
+                                        if line.startswith(b"data: {")
+                                    ]
+                                    messages = [choice["delta"] for choice in choices]
+                                else:
+                                    choices = json.load(response)["choices"]
+                                    messages = [choices[0]["message"]]
+                            self.assertEqual(choices[-1]["finish_reason"], "stop")
+                            self.assertEqual("".join(m.get("reasoning_content", "") for m in messages), reasoning)
+                            self.assertEqual("".join(m.get("content", "") for m in messages), answer)
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
+
+
+class GlmToolProtocol(unittest.TestCase):
+    def test_serialized_markup_in_undeclared_argument(self):
+        tok = LiteralSpecials.GlmTok()
+        engine = MockEngine(tok, "", max_context=CTX)
+        httpd = serve(Service(engine, tok, ChatTemplate(ROOT / "serve/glm5_chat_template.jinja")), port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/v1/chat/completions"
+        schema = {"type": "object", "properties": {
+            "operation": {"type": "string"}, "record_id": {"type": "integer"},
+            "version": {"type": "string"}, "payload": {"type": "string"},
+        }, "required": ["operation"]}
+        expected = {"operation": "edit", "record_id": 123, "version": "r1",
+                    "payload": "Preserve <arg_key>example</arg_key> in this text."}
+        valid = "".join(f"<arg_key>{k}</arg_key><arg_value>{v}</arg_value>" for k, v in expected.items())
+        corrupt = "<arg_key>edit</arg_key><arg_value>operation</arg_key><arg_value>edit"
+        cases = (
+            ("closed schema", corrupt + "</arg_value>", {**schema, "additionalProperties": False}, None),
+            ("unclosed value", valid + corrupt, schema, None),
+            ("valid", valid, schema, expected),
+            ("extra value", valid + "<arg_key>extra</arg_key><arg_value>plain</arg_value>",
+             schema, {**expected, "extra": "plain"}),
+            ("open schema", valid + corrupt + "</arg_value>",
+             {**schema, "additionalProperties": True}, {**expected, "edit": "operation</arg_key><arg_value>edit"}),
+        )
+        for label, args, parameters, want in cases:
+            for stream in (False, True):
+                with self.subTest(case=label, stream=stream):
+                    engine.script = tok.encode(f"<tool_call>update_record{args}</tool_call><|im_end|>", parse_special=True)
+                    body = {"model": "m", "messages": [{"role": "user", "content": "Call the fixture tool."}],
+                            "tools": [{"type": "function", "function": {"name": "update_record", "parameters": parameters}}],
+                            "reasoning_effort": "none", "stream": stream, "max_tokens": 1024}
+                    request = urllib.request.Request(url, data=json.dumps(body).encode(),
+                                                     headers={"Content-Type": "application/json"})
+                    try:
+                        with urllib.request.urlopen(request, timeout=10) as response:
+                            status = response.status
+                            if stream:
+                                chunks = [json.loads(line[6:]) for line in response if line.startswith(b"data: {")]
+                                error = next((c["error"] for c in chunks if "error" in c), {})
+                                choices = [c["choices"][0] for c in chunks if "choices" in c]
+                                sent = "".join(call["function"].get("arguments", "") for c in choices
+                                               for call in c["delta"].get("tool_calls", []))
+                                finish = choices[-1]["finish_reason"]
+                            else:
+                                choice = json.load(response)["choices"][0]
+                                sent = choice["message"]["tool_calls"][0]["function"]["arguments"]
+                                finish = choice["finish_reason"]
+                                error = {}
+                    except urllib.error.HTTPError as response:
+                        with response:
+                            status = response.code
+                            error = json.load(response)["error"]
+                        sent, finish = "", None
+                    if want is None:
+                        self.assertEqual(status, 200 if stream else 400)
+                        self.assertIn("does not match the expected", error.get("message", ""))
+                        self.assertNotIn('"edit":', sent)
+                        self.assertIsNone(finish)
+                    else:
+                        self.assertEqual(status, 200)
+                        self.assertEqual(error, {})
+                        self.assertEqual(finish, "tool_calls")
+                        self.assertEqual(json.loads(sent), want)
+
+
+class GlmLateClose(unittest.TestCase):
+    """#1286: after a thinking budget's close, GLM's own second </think> ends the thinking."""
+
+    @staticmethod
+    def run_parser(pieces, armed=True):
+        from serve.frontend import OutputParser
+        p = OutputParser(thinking=True, quoted_think_end=True)
+        evs = p.feed("worked on it</think>")
+        p.late_close = armed
+        for s in pieces:
+            evs += p.feed(s)
+        evs += p.finish()
+        kinds = [e.kind for e in evs]
+        text = lambda k: "".join(e.text for e in evs if e.kind == k)   # noqa: E731
+        return kinds, text("reasoning"), text("content")
+
+    def test_second_close_ends_the_thinking(self):
+        for pieces in (["more 1+2=3\n</think>{\"a\": 1}"], ["more 1+2", "=3\n</th", "ink>", "{\"a\": 1}"]):
+            with self.subTest(pieces=pieces):
+                kinds, reasoning, content = self.run_parser(pieces)
+                self.assertIn("late_close", kinds)
+                self.assertEqual(reasoning, "worked on it")
+                self.assertNotIn("</think>", content)
+                i = kinds.index("late_close")
+                self.assertEqual(content, "more 1+2=3\n" + "{\"a\": 1}")
+                self.assertTrue(all(k == "content" for k in kinds[i + 1:]))
+
+    def test_quoted_tag_and_unarmed_parser_keep_the_text(self):
+        kinds, _, content = self.run_parser(["Use `</think>` to close."])
+        self.assertNotIn("late_close", kinds)
+        self.assertEqual(content, "Use `</think>` to close.")
+        kinds, _, content = self.run_parser(["a</think>b"], armed=False)
+        self.assertNotIn("late_close", kinds)
+        self.assertEqual(content, "a</think>b")
+
+    def test_a_call_first_disarms(self):
+        from serve.frontend import OutputParser
+        p = OutputParser(thinking=False, quoted_think_end=True)
+        p.late_close = True
+        p.feed("<tool_call>f<arg_key>x</arg_key><arg_value>1</arg_value></tool_call>")
+        self.assertFalse(p.late_close)
+
+    def test_whole_reply_moves_the_text(self):
+        from serve.server import openai_collect
+        mk = lambda d, **kw: {"id": "c", "created": 0, "model": "m", "usage": {},   # noqa: E731
+                              "choices": [{"index": 0, "delta": d, "finish_reason": None}], **kw}
+        chunks = [mk({"reasoning_content": "r"}), mk({"content": "late work "}), mk({}, maya_late_close=True),
+                  mk({"content": "answer"})]
+        msg = openai_collect(chunks)["choices"][0]["message"]
+        self.assertEqual(msg["content"], "answer")
+        self.assertEqual(msg["reasoning_content"], "rlate work ")
 
 
 if __name__ == "__main__":

@@ -124,15 +124,6 @@ target_include_directories(maya_hip_runtime BEFORE INTERFACE
 target_compile_definitions(maya_hip_runtime INTERFACE MAYA_USE_HIP=1 "${MAYA_HAS_WMMA_DEF}" "MAYA_HIP_ARCHS=\"${MAYA_HIP_ARCHS}\""
   $<$<BOOL:${MAYA_HIP_WAVE64}>:MAYA_HIP_WAVE64=1>)
 target_link_libraries(maya_hip_runtime INTERFACE hip::host)
-# CMake treats ${hip_INCLUDE_DIR} as implicit for HIP, but ROCm's clang adds it with -idirafter,
-# after /usr/include. With mixed distro/AMD ROCm packages that pairs old /usr/include/hip headers
-# with the newer clang device-lib declarations and fails on __ocml_log2_f32. Put the selected
-# SDK's headers first (CXX already gets them from hip::host).
-if(hip_INCLUDE_DIR)
-  target_compile_options(maya_hip_runtime INTERFACE
-    "$<$<COMPILE_LANGUAGE:HIP>:-isystem>"
-    "$<$<COMPILE_LANGUAGE:HIP>:${hip_INCLUDE_DIR}>")
-endif()
 if(MAYA_HIP_FP_CONTRACT_ON)
   target_compile_options(maya_hip_runtime INTERFACE "$<$<COMPILE_LANGUAGE:HIP>:-ffp-contract=on>")
 endif()

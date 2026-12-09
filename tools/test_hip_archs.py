@@ -50,12 +50,6 @@ class HipArchitectureTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("empty", r.stderr)
 
-    def test_selected_hip_headers_are_prepended(self):
-        """Mixed distro/AMD ROCm installs must use the selected SDK's HIP headers, not /usr/include's."""
-        cmake = (ROOT / "cmake/hip_backend.cmake").read_text()
-        self.assertIn("$<$<COMPILE_LANGUAGE:HIP>:-isystem>", cmake)
-        self.assertIn("$<$<COMPILE_LANGUAGE:HIP>:${hip_INCLUDE_DIR}>", cmake)
-
 
 if __name__ == "__main__":
     unittest.main()
