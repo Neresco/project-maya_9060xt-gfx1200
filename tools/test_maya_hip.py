@@ -65,6 +65,7 @@ class HipSetupTests(unittest.TestCase):
                 self.a.gpu, self.a.gpus = None, None
                 pc = maya.check_pc(self.a)
             self.assertEqual(pc["gpus"], [card])
+            self.assertEqual(pc["backend"], "hip")
             self.assertFalse(maya.hip_unified_memory(pc["gpus"][0]))
 
     def test_mixed_apu_and_7600_xt_puts_discrete_card_first(self):
@@ -160,6 +161,24 @@ class HipSetupTests(unittest.TestCase):
         self.assertEqual(cfg["env"]["MAYA_HIPBLASLT_TUNING"],
                          f"{tables / 'gfx1201-glm-hipblaslt-100202.txt'}{os.pathsep}{tables / 'gfx1100-glm-hipblaslt-100202.txt'}")
 
+    def test_gfx1200_card_takes_both_of_its_shipped_tables(self):
+        """An RX 9060 XT ships tables for hipBLASLt 100202 and 100401: setup offers both, in version order, so the
+        engine takes the one its installed hipBLASLt accepts (100401 is the one tuned on the card)."""
+        tables = self.root / "tools/hip"
+        tables.mkdir(parents=True)
+        for version in ("100202", "100401"):
+            (tables / f"gfx1200-glm-hipblaslt-{version}.txt").write_text(
+                f"MAYA_HIPBLASLT_TUNING_V1 gfx1200 {version}\n")
+        card = {"index": 0, "arch": "gfx1200", "vendor": "amd", "name": "AMD Radeon RX 9060 XT", "vram_gb": 16}
+        with patch.object(maya.S, "amd_gpus", return_value=[card]):
+            self.a.gpu, self.a.gpus = None, None
+            pc = maya.check_pc(self.a)
+        p = maya.write_config(self.a, pc, {"lib_dirs": [str(self.rocm / "lib")]},
+                              self.root / "pack", "test", 8192, self.root / "data", None)
+        self.assertEqual(maya.read_json(p)["env"]["MAYA_HIPBLASLT_TUNING"].split(os.pathsep),
+                         [str(tables / "gfx1200-glm-hipblaslt-100202.txt"),
+                          str(tables / "gfx1200-glm-hipblaslt-100401.txt")])
+
     def test_config_selects_hip_and_preserves_user_tuning(self):
         pc = maya.check_pc(self.a)
         self.a.env = ["MAYA_GLM_RESERVE_MB=4096"]
@@ -217,6 +236,20 @@ class HipSetupTests(unittest.TestCase):
         p = maya.write_config(self.a, pc, {"lib_dirs": [str(self.rocm / "lib")]},
                               self.root / "pack", "test", 8192, self.root / "data", None)
         self.assertEqual(maya.read_json(p)["env"]["MAYA_HIPBLASLT_TUNING"], "/selected/table.txt")
+
+    def test_shipped_glm_tuning_tables_name_their_architecture(self):
+        """The tables shipped in tools/hip (gfx1200's tuned on a RX 9060 XT, gfx1102's on a RX 7600 XT): the engine
+        accepts a table only for its own arch and hipBLASLt version, so a header that does not match the file name's
+        arch would silently leave that card's prompts on plain hipBLAS."""
+        root = Path(__file__).resolve().parents[1]
+        tables = sorted((root / "tools" / "hip").glob("*-glm-hipblaslt-*.txt"))
+        self.assertTrue(any(t.name.startswith("gfx1200-") for t in tables))
+        self.assertTrue(any(t.name.startswith("gfx1102-") for t in tables))
+        for table in tables:
+            magic = next((l for l in table.read_text(errors="replace").splitlines()
+                          if l.startswith("MAYA_HIPBLASLT_TUNING_V1")), None)
+            self.assertIsNotNone(magic, table.name)
+            self.assertEqual(magic.split()[1], table.name.split("-")[0], table.name)
 
     def test_glm53_tuning_table_only_on_a_glm_dsa_pack(self):
         # GLM-5.3 (glm-dsa) prompt shapes have their own rows (<arch>-glm53-hipblaslt-<version>.txt), after the GLM
