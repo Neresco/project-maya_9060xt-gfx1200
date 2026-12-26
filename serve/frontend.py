@@ -92,7 +92,7 @@ class ChatTemplate:
         # gets the nearest level it knows.  Every other model renders exactly as before.
         self.glm_dsa = bool(glm_dsa)
         self.dialect = effort_dialect(self.source)
-        # Hy4-flash (Tencent's own template, the GGUF's): every tag carries the template's suffix (HYTK, ':6124c78e' -
+        # Hy4.1-Flash (tencent/Hy4.1-flash template, the GGUF's): every tag carries the template's suffix (HYTK, ':opensource' -
         # <think:6124c78e>, <tool_call:6124c78e>, <｜hy_end:6124c78e｜>), reasoning_effort no_think / low / high / max
         # beside a reasoning_mode token, tool calls in GLM's form (NAME<arg_key>K</arg_key><arg_value>V...) inside a
         # <tool_calls> wrapper.  The pack's tokenizer names each suffixed tag token by GLM's spelling (its aliases), so
@@ -115,7 +115,7 @@ class ChatTemplate:
             self.keeps_thinking = True
 
     def effort_shown(self, value) -> str | None:
-        """Hy4-flash / Ling-3.2-air: a thinking level as given (a config's, a client's) -> the level this model really
+        """Hy4.1-Flash / Ling-3.2-air: a thinking level as given (a config's, a client's) -> the level this model really
         runs it at, in the server's words: "none", or "high" for every other level (render's rule) - what /health and
         the start's line report.  None for another model's template, or a value that is no level.  Qwen4: its four
         levels (none, low, high, max), auto being its default, high."""
@@ -134,7 +134,7 @@ class ChatTemplate:
         return "none" if level == "none" else "high"
 
     def thinking_levels(self) -> list | None:
-        """Hy4-flash / Ling-3.2-air: the two levels they are made for, in the server's words (none / high) - /health's
+        """Hy4.1-Flash / Ling-3.2-air: the two levels they are made for, in the server's words (none / high) - /health's
         "thinking_levels".  Qwen4: none, low, high and max.  NemoChonk: low, high and max.  None for every other model."""
         if self.qwen4:
             return list(qwen4moe_chat.LEVELS)
@@ -143,12 +143,12 @@ class ChatTemplate:
         return ["none", "high"] if (self.hy4 or self.ling) else None
 
     def opens_thinking(self, prompt: str) -> bool:
-        """Whether a rendered prompt ends in an open thinking block (Hy4-flash: its suffixed <think:..>)."""
+        """Whether a rendered prompt ends in an open thinking block (Hy4.1-Flash: its suffixed <think:..>)."""
         end = prompt.rstrip()
         return end.endswith("<think>") or (self.hy4 and end.endswith("<think%s>" % self.hy4_tag))
 
     def hy4_call_open(self, name: str = "") -> str:
-        """Hy4-flash: a tool call's opening as its template writes one (the wrapper, the call, the tool's name) - what
+        """Hy4.1-Flash: a tool call's opening as its template writes one (the wrapper, the call, the tool's name) - what
         a required call's prompt ends with.  (The parser reads the same opening in GLM's spelling, CALL_START + name.)"""
         return "<tool_calls%s><tool_call%s>%s" % (self.hy4_tag, self.hy4_tag, name or "")
 
@@ -239,8 +239,9 @@ class ChatTemplate:
             return self.template.render(messages=messages, tools=tools, add_generation_prompt=add_generation_prompt,
                                         **kwargs)
         if self.hy4:
-            # Hy4-flash thinks at one level, high, or not at all (no_think): thinking off is no_think, every other level
-            # (low, max ... - the template would take them, the model is not made for them) and none named are high.
+            # Hy4.1-Flash (tencent/Hy4.1-flash) thinks at one level, high, or not at all (no_think); its official
+            # template strictly rejects anything outside ['no_think', 'high']. Thinking off is no_think; every other
+            # level (low, medium, high, xhigh, max, auto) and none named clamp to high.
             # Its template reads tool['function'] where a tool has one.
             off = kwargs.pop("enable_thinking", None) is False
             level = kwargs.pop("reasoning_effort", None)
@@ -323,7 +324,7 @@ VIDEO_PARTS = ("video_url", "input_video", "video")
 # "auto" (or "default") is the model's own default: the template is told no level at all (MiniMax-M3.1's adaptive
 # thinking with no effort named, GLM's Max, DeepSeek's encoder default).
 AUTO = "auto"
-# ("no_think" is Hy4-flash's own word for off, the one its card sets in chat_template_kwargs.)
+# ("no_think" is Hy4.1-Flash's own word for off, the one its card sets in chat_template_kwargs.)
 EFFORT = {"none": None, "off": None, "minimal": None, "disabled": None, "false": None, "no_think": None,
           "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max", "maximum": "max",
           "auto": AUTO, "default": AUTO}
@@ -434,6 +435,39 @@ def budget_effort(tokens) -> dict:
 def _has_media(content) -> bool:
     return isinstance(content, list) and any(isinstance(p, dict) and p.get("type") in IMAGE_PARTS + VIDEO_PARTS
                                              for p in content)
+
+
+def _content_part(part: dict) -> dict:
+    """One content part the reference encoder cannot crash on: a text part's "text" is a string (None -> "",
+    anything else str()), and a tool_result's nested content list is cleaned the same way one level down."""
+    kind = part.get("type")
+    if kind in ("text", "input_text", None) and "text" in part and not isinstance(part.get("text"), str):
+        part = {**part, "text": "" if part.get("text") is None else str(part.get("text"))}
+    if kind == "tool_result" and isinstance(part.get("content"), list):
+        part = {**part, "content": _sanitize_parts(part["content"])}
+    return part
+
+
+def _sanitize_parts(parts) -> list:
+    """A content-part list the reference encoder cannot crash on: non-dict parts are dropped (the encoder's
+    block.get raised AttributeError on them) and every text part goes through _content_part (a join or len of
+    an int/None text raised TypeError)."""
+    return [_content_part(part) for part in parts if isinstance(part, dict)]
+
+
+def _sanitize_content(content):
+    """A message content the reference encoder cannot crash on: None becomes "", a list goes through
+    _sanitize_parts, a string is unchanged and anything else (a number, a bool, an object) becomes its str().
+    check_messages checks the message is a dict but not the shape of its content, and the deepseek branch skips
+    _parts_of's normalization: a ["hi"], null, number or object content reached the encoder's .get/.len as
+    AttributeError/TypeError instead of being taken as a message."""
+    if content is None:
+        return ""
+    if isinstance(content, list):
+        return _sanitize_parts(content)
+    if isinstance(content, str):
+        return content
+    return str(content)
 
 
 def _image_source(part: dict) -> str:
@@ -728,8 +762,10 @@ def _late_system_to_user(messages: list[dict]) -> list[dict]:
     """The chat template takes a system message only at the start ("System message must be at the beginning").
     Clients also send them mid-conversation - Claude Code's hook context as {"role": "system"} after the first user
     turn, some OpenAI clients a late "developer" message (issue #56) - so those become user messages, in place:
-    merging them into the first one would change the prompt's start and cost the conversation cache every turn."""
-    return [dict(m, role="user") if m.get("role") == "system" and i > 0 else m for i, m in enumerate(messages)]
+    merging them into the first one would change the prompt's start and cost the conversation cache every turn.
+    `_system` tells the loop guard that this turn is harness context, not the user speaking."""
+    return [dict(m, role="user", _system=True) if m.get("role") == "system" and i > 0 else m
+            for i, m in enumerate(messages)]
 
 
 _TOOL_ORDERS: "OrderedDict[frozenset, tuple]" = OrderedDict()   # a set of tool names -> the order it first came in
@@ -784,6 +820,38 @@ def _clear_thinking(req: dict) -> dict:
     return {}
 
 
+def _should_strip_nemochonk_thinking(req: dict) -> bool:
+    """NemoChonk: check if thinking should be stripped from history. Supports both clear_thinking=True
+    and preserve_thinking=False conventions."""
+    ctk = req.get("chat_template_kwargs") or {}
+    if ctk.get("clear_thinking") is True:
+        return True
+    if ctk.get("preserve_thinking") is False:
+        return True
+    return False
+
+
+_NEMOCHONK_THINK_RE = re.compile(r'\[THINK\].*?\[/THINK\]\s*', re.DOTALL)
+
+
+def _strip_nemochonk_thinking(content):
+    """Strip [THINK]...[/THINK] blocks from NemoChonk assistant message content.
+    Handles both string content and list-of-parts content (for multimodal)."""
+    if isinstance(content, str):
+        return _NEMOCHONK_THINK_RE.sub('', content)
+    if isinstance(content, list):
+        result = []
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text" and "text" in part:
+                stripped = _NEMOCHONK_THINK_RE.sub('', part["text"])
+                if stripped:  # only keep non-empty text parts
+                    result.append({"type": "text", "text": stripped})
+            else:
+                result.append(part)  # keep images/videos as-is
+        return result
+    return content
+
+
 _JSON_KINDS = {str: "a string", bool: "a boolean", int: "a number", float: "a number", list: "a list",
                type(None): "null"}
 
@@ -832,9 +900,11 @@ def openai_to_messages(req: dict, deepseek: bool = False, glm_dsa: bool = False,
                 message["role"] = "system"
             if _has_media(message.get("content")):
                 message["content"] = _parts_of(message["content"])
-            for call in message.get("tool_calls") or []:
-                function = call.get("function") or {}
-                if "arguments" not in function:
+            message["content"] = _sanitize_content(message.get("content"))   # (malformed parts - media or not -
+            #  reached the reference encoder as AttributeError/TypeError: see _sanitize_content)
+            for call in message.get("tool_calls") if isinstance(message.get("tool_calls"), list) else []:
+                function = call.get("function") if isinstance(call, dict) else None
+                if not isinstance(function, dict) or "arguments" not in function:
                     continue
                 original = arguments = function["arguments"]
                 # Decode before literal marking: JSON Unicode escapes can hide
@@ -880,11 +950,14 @@ def openai_to_messages(req: dict, deepseek: bool = False, glm_dsa: bool = False,
     if qwen4:
         qwen4moe_chat.check_tools(req.get("tools"))
     messages = qwen4moe_chat.request_messages(req.get("messages", []), _media_item) if qwen4 else []
+    strip_nemochonk = nemochonk and _should_strip_nemochonk_thinking(req)
     for m in [] if qwen4 else req.get("messages", []):
         role = m.get("role")
         if role == "developer":
             role = "system"
         out = {"role": role, "content": _parts_of(m.get("content")) if role in ("user", "tool", "assistant") else _text_of(m.get("content"))}
+        if strip_nemochonk and role == "assistant":
+            out["content"] = _strip_nemochonk_thinking(out["content"])
         if m.get("reasoning_content"):
             out["reasoning_content"] = m["reasoning_content"]
         if (glm_dsa or inkling or nemochonk) and role == "tool":
@@ -895,8 +968,10 @@ def openai_to_messages(req: dict, deepseek: bool = False, glm_dsa: bool = False,
             out["name"] = m["name"]
         if m.get("tool_calls"):
             calls = []
-            for c in m["tool_calls"]:
-                fn = c.get("function", c)
+            for c in m["tool_calls"] if isinstance(m["tool_calls"], list) else []:
+                fn = c.get("function", c) if isinstance(c, dict) else None
+                if not isinstance(fn, dict):
+                    continue                     # (a malformed call entry: skip it, not AttributeError)
                 args = fn.get("arguments")
                 if isinstance(args, str):               # the template requires a mapping, not a JSON string
                     args = json.loads(args) if args.strip() else {}
@@ -950,24 +1025,37 @@ def anthropic_to_messages(req: dict, deepseek: bool = False, glm_dsa: bool = Fal
     messages = []
     system = req.get("system")
     if system:
-        text = "\n\n".join(_text_of([part]) for part in system) if deepseek and isinstance(system, list) else _text_of(system)
+        system = _sanitize_content(system)
+        if isinstance(system, list):
+            text = "\n\n".join(_text_of([part]) for part in system) if deepseek else _text_of(system)
+        else:
+            text = system
         messages.append({"role": "system", "content": text})
+    strip_nemochonk = nemochonk and _should_strip_nemochonk_thinking(req)
     for m in req.get("messages", []):
         content = m.get("content")
         if isinstance(content, str):
-            messages.append({"role": m["role"], "content": content})
+            msg = {"role": m["role"], "content": content}
+            if strip_nemochonk and m["role"] == "assistant":
+                msg["content"] = _strip_nemochonk_thinking(content)
+            messages.append(msg)
             continue
+        content = _sanitize_content(content)
         if m.get("role") == "user" and _has_media(content) and not any(
                 isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
-            messages.append({"role": "user", "content": _parts_of(content)})
+            messages.append({"role": "user", "content": _sanitize_content(_parts_of(content))})
+            continue
+        blocks = content if isinstance(content, list) else ([{"type": "text", "text": content}] if content else [])
+        if not blocks and m.get("role") in ("user", "assistant"):
+            messages.append({"role": m["role"], "content": ""})   # (an all-junk list keeps the turn, empty)
             continue
         if deepseek and m.get("role") == "user":
             # The reference encoder sorts only tool-result positions by the IDs
             # of the preceding assistant calls, retaining surrounding text.
-            messages.append({"role": "user", "content_blocks": copy.deepcopy(content or [])})
+            messages.append({"role": "user", "content_blocks": blocks})
             continue
         text, reasoning, calls, media_parts = [], [], [], []
-        for block in content or []:
+        for block in blocks:
             kind = block.get("type")
             if kind == "text":
                 t = block.get("text", "")
@@ -979,7 +1067,8 @@ def anthropic_to_messages(req: dict, deepseek: bool = False, glm_dsa: bool = Fal
             elif kind in VIDEO_PARTS:
                 media_parts.append({"type": "video", "source": _video_source(block)})
             elif kind == "thinking":
-                reasoning.append(block.get("thinking", ""))
+                t = block.get("thinking")
+                reasoning.append(t if isinstance(t, str) else "" if t is None else str(t))
             elif kind == "tool_use":
                 call = {"function": {"name": block.get("name"), "arguments": block.get("input") or {}}}
                 if deepseek:
@@ -988,13 +1077,15 @@ def anthropic_to_messages(req: dict, deepseek: bool = False, glm_dsa: bool = Fal
                     call["id"] = block["id"]
                 calls.append(call)
             elif kind == "tool_result":
-                messages.append({"role": "tool", "content": _parts_of(block.get("content"))})
+                messages.append({"role": "tool", "content": _parts_of(_sanitize_content(block.get("content")))})
                 if (glm_dsa or inkling or qwen4 or nemochonk) and block.get("tool_use_id"):
                     messages[-1]["tool_call_id"] = block["tool_use_id"]
         has_media_part = any(p.get("type") in ("image", "video") for p in media_parts)
         if text or calls or reasoning or has_media_part:
             out = {"role": m["role"],
                    "content": media_parts if has_media_part else ("\n\n" if deepseek else "").join(text)}
+            if strip_nemochonk and m["role"] == "assistant":
+                out["content"] = _strip_nemochonk_thinking(out["content"])
             if reasoning:
                 out["reasoning_content"] = "".join(reasoning)
             if calls:
@@ -1294,7 +1385,8 @@ class DsmlRewriter:
 
     def __init__(self):
         self.buf = ""
-        self.in_calls = self.in_param = False
+        self.in_calls = self.in_param = self.in_invoke = False
+        self._pv = None                     # (#030) a parameter value's quoted-call decision state
         self.parameter_text = ""
         self.parameter_string = False
 
@@ -1306,28 +1398,159 @@ class DsmlRewriter:
 
     CLOSER = "</" + DSML + " parameter>"    # the only structural token inside a value
 
+    _OP_PARAM = "<" + DSML + " parameter"
+    _OP_INVOKE = "<" + DSML + " invoke"
+    _CL_INVOKE = "</" + DSML + " invoke>"
+
+    def _find_tag(self, s: str, tag: str, start: int = 0) -> int:
+        """The next complete `tag` opener at/after start (-1: none): the character after the tag's
+        name must end it (a space, or the tag's '>'), so "<｜DSML｜ parameters" is not one."""
+        i = s.find(tag, start)
+        while i >= 0:
+            nxt = s[i + len(tag):i + len(tag) + 1]
+            if nxt and not (nxt.isspace() or nxt == ">"):
+                i = s.find(tag, i + 1)
+                continue
+            return i
+        return -1
+
+    def _count_region(self, s: str):
+        """The parameter openers and closers of s (its positions kept for the closers)."""
+        opens = []
+        p = self._find_tag(s, self._OP_PARAM)
+        while p >= 0:
+            opens.append(p)
+            p = self._find_tag(s, self._OP_PARAM, p + 1)
+        closes = []
+        c = s.find(self.CLOSER)
+        while c >= 0:
+            closes.append(c)
+            c = s.find(self.CLOSER, c + len(self.CLOSER))
+        return opens, closes
+
+    def _param_value_step(self):
+        """(#030) One decision inside a parameter value: a chunk of the value's data, or None when
+        nothing can be decided yet (a partial tag or an undecided quoted call is held).  The value
+        ends at its first parameter closer - unless that closer is inside a quoted call: an invoke
+        opener whose closing tag follows, whose region is parameter-balanced and whose value still
+        closes after the pair (a quoted call is a nested block only as a whole; a lone invoke or
+        parameter tag stays literal data, the conformance tests' reference rule)."""
+        buf = self.buf
+        if self._pv is None:
+            inv = self._find_tag(buf, self._OP_INVOKE)
+            c1 = buf.find(self.CLOSER)
+            if inv >= 0 and (c1 < 0 or inv < c1):
+                # a quoted call may start here: everything up to the closer after it is data under
+                # every reading - stream it, counting the region's parameters as it goes
+                self._pv = {"held": False, "opens": []}
+                return self._stream_counted(None)
+            if c1 >= 0:
+                data, self.buf = buf[:c1], buf[c1 + len(self.CLOSER):]
+                return self._plain(data) + self._close()
+            return self._hold_tail()
+        if not self._pv["held"]:
+            # the invoke opener is behind us; the value's data streams while its closer is awaited
+            return self._stream_counted(None)
+        # held at the value's candidate closer: the quoted call's own closer decides its meaning
+        q = buf.find(self._CL_INVOKE)
+        if q < 0:
+            return None                     # (held: the value's data is out; this waits for the pair)
+        extra_opens, extra_closes = self._count_region(buf[:q])
+        opens = len(self._pv["opens"]) + len(extra_opens)
+        closes = len(extra_closes)   # (the held closer itself is buf[0]: already among them)
+        q_end = q + len(self._CL_INVOKE)
+        post = buf.find(self.CLOSER, q_end)
+        if closes <= opens and post < 0:
+            return None        # (balanced: a nested reading needs the value's own closer after the
+                               #  pair - it may still be streaming; the value's data is out already)
+        if closes <= opens and post >= 0:
+            # a quoted whole call: everything through its closing tag is the value's own data
+            data, self.buf = buf[:q_end], buf[q_end:]
+            self._pv = None
+            return self._plain(data)
+        # not a quoted call: the value ends at its first closer not matched by an opener - the held
+        # one when no opener precedes it, else the first unmatched one after (the rest, from the
+        # value's closer on, is top-level structure again: the outer call goes on to read it)
+        if not self._pv["opens"]:
+            self.buf = buf[len(self.CLOSER):]
+            self._pv = None
+            return self._close()
+        depth = len(self._pv["opens"]) - 1  # (the held closer matched the last opener before it)
+        for c in extra_closes:
+            if depth == 0:
+                data, self.buf = buf[:c], buf[c + len(self.CLOSER):]
+                self._pv = None
+                return self._plain(data) + self._close()
+            depth -= 1
+        # every closer matched inside the region but the value never closes after the pair: the
+        # region is the value's data after all (the outer call's own closer is still to come)
+        data, self.buf = buf[:q_end], buf[q_end:]
+        self._pv = None
+        return self._plain(data)
+
+    def _stream_counted(self, _):
+        """Stream the value's data up to (not including) its first parameter closer, counting the
+        parameter openers passed (their distances from the closer are kept); hold the closer."""
+        buf = self.buf
+        c1 = buf.find(self.CLOSER)
+        if c1 >= 0:
+            head = buf[:c1]
+            opens, _ = self._count_region(head)
+            self._pv["opens"] += opens
+            self.buf = buf[c1:]
+            self._pv["held"] = True
+            chunk = self._plain(head)
+            return chunk or None
+        # no closer yet: hold a suffix that may still grow into the closer or a DSML tag (an opener
+        # straddling the hold is counted once, whole, when it streams past - never twice: the count
+        # and the data take the same emitted span)
+        head = buf
+        hold = 0
+        k = head.rfind("<")
+        while k >= 0:
+            tail = head[k:]
+            if ">" not in tail and (self.CLOSER.startswith(tail) or self._OP_INVOKE.startswith(tail)
+                                    or tail.startswith("<" + DSML)):
+                hold = len(tail)
+                break
+            k = head.rfind("<", 0, k)
+        emit, self.buf = head[:len(head) - hold], head[len(head) - hold:]
+        opens, _ = self._count_region(emit)
+        self._pv["opens"] += opens
+        chunk = self._plain(emit)
+        return chunk or None
+
+    def _hold_tail(self):
+        buf = self.buf
+        hold = 0
+        k = buf.rfind("<")
+        while k >= 0:
+            tail = buf[k:]
+            if ">" not in tail and (self.CLOSER.startswith(tail) or self._OP_INVOKE.startswith(tail)
+                                    or tail.startswith("<" + DSML)):
+                hold = len(tail)
+                break
+            k = buf.rfind("<", 0, k)
+        if len(buf) > hold:
+            data, self.buf = buf[:len(buf) - hold], buf[len(buf) - hold:]
+            return self._plain(data)
+        return None
+
     def feed(self, text: str) -> str:
         self.buf += text
         out = []
         while self.buf:
             if self.in_param:
-                # Inside a parameter value the only structural token is the complete closing tag - the
-                # reference decoder's rule (it reads until that exact token). A "<" in the value is
-                # argument data (a literal DSML tag, or a partial closer prefix): scanning for tags here
-                # let a value ending in "</｜DSML｜ para" glue onto the real closing tag and swallow the
-                # whole rest of the call into the argument.
-                i = self.buf.find(self.CLOSER)
-                if i < 0:
-                    hold = max((n for n in range(1, min(len(self.CLOSER), len(self.buf)) + 1)
-                                if self.buf.endswith(self.CLOSER[:n])), default=0)
-                    if len(self.buf) > hold:            # a suffix that may still grow into the closer: held
-                        out.append(self._plain(self.buf[:len(self.buf) - hold]))
-                        self.buf = self.buf[len(self.buf) - hold:]
-                    break
-                if i:
-                    out.append(self._plain(self.buf[:i]))
-                self.buf = self.buf[i + len(self.CLOSER):]
-                out.append(self._close())
+                # (#030) Inside a parameter value the reference decoder's rule reads until the first closing
+                # tag - which flattened a nested call quoted in the value into the outer call's arguments.
+                # A quoted call is a nested block only as a whole: an "<｜DSML｜ invoke" opener pairs with a
+                # closing invoke tag AFTER it whose region is parameter-balanced (every parameter closer in
+                # it matched by an opener of its own - the outer value's own closer is what makes a lone
+                # invoke or parameter tag, as the conformance tests have it, literal data instead).
+                moved = self._param_value_step()
+                if moved is None:
+                    break                    # nothing decided: a partial tag is held in self.buf
+                out.append(moved)
                 continue
             i = self.buf.find("<")
             if i < 0:
@@ -1352,8 +1575,15 @@ class DsmlRewriter:
         return "".join(out)
 
     def finish(self) -> str:
+        tail = ""
+        if self._pv is not None and self._pv.get("held") and self.buf.startswith(self.CLOSER):
+            # (a quoted call the stream ended inside: the closer held on to is the value's own;
+            #  the tags after it go through the scanner, as feed's own loop would take them)
+            self.buf = self.buf[len(self.CLOSER):]
+            self._pv = None
+            tail = self._close() + self.feed("")
         rest, self.buf = self.buf, ""
-        return self._plain(rest)
+        return tail + self._plain(rest)
 
     def _close(self) -> str:
         """The parameter's closing tag: end the value - a streamed string's closing quote (its pieces went
@@ -1383,10 +1613,25 @@ class DsmlRewriter:
         attrs = dict(_DSML_ATTR.findall(body))
         if kind == "calls":
             self.in_calls = not closing
+            if closing and self.in_invoke:
+                self.in_invoke = False
+                return CALL_END
             return ""
         if kind == "invoke":
-            return "</tool_call>" if closing else CALL_START + attrs.get("name", "")
+            if closing:
+                if not self.in_invoke:
+                    return ""
+                self.in_invoke = False
+                return CALL_END
+            # (#030) an invoke left open when the next one opens: the first call ends there (made
+            # good), not swallowed - the model losing a closing tag must not lose the call after it
+            out = CALL_END if self.in_invoke else ""
+            self.in_invoke = True
+            return out + CALL_START + attrs.get("name", "")
         if kind == "parameter":
+            if closing and not self.in_param:
+                return ""    # (#030) a stray closer: the value already ended at an earlier one (the
+                             #  model wrote one closer too many), as an unclosed invoke's is dropped
             self.in_param = not closing
             if closing:
                 # A JSON string can contain a literal legacy parser delimiter
@@ -2047,6 +2292,12 @@ class NemoChonkRewriter:
                 self.mode, self.name = "name", ""
         return "".join(out)
 
+    def _open_call(self) -> str:
+        if not self.streamed:
+            self.streamed = True
+            return self._close() + CALL_START + self.name
+        return ""
+
     def finish(self) -> str:
         rest, self.buf = self.buf, ""
         if self.mode == "name":
@@ -2054,10 +2305,10 @@ class NemoChonkRewriter:
             return self._close() + NC_CALL + self.name + rest
         if self.mode == "call":
             self.body += rest
-            out = self._stream()
+            out = self._stream(final=True)
             if not self.streamed:
                 self.mode = "text"
-                return out + self._close() + NC_CALL + self.name + NC_ARGS + self.body[self.sp:]
+                return out + self._close() + NC_CALL + self.name + NC_ARGS + self.body
             if self.st == "astr":
                 out += '"' + ARG_VAL_END
             if self.st != "done":
@@ -2066,9 +2317,9 @@ class NemoChonkRewriter:
             return out
         return rest
 
-    def _stream(self) -> str:
+    def _stream(self, final: bool = False) -> str:
         b, out = self.body, []
-        dec = json.JSONDecoder()
+        dec = json.JSONDecoder(strict=False)
         while True:
             if self.st == "head":
                 while self.sp < len(b) and b[self.sp] in self._WS:
@@ -2089,10 +2340,7 @@ class NemoChonkRewriter:
                     break
                 if b[self.sp] == "}":
                     self.sp += 1
-                    if not self.streamed:
-                        out.append(self._close() + CALL_START + self.name)
-                        self.streamed = True
-                    out.append(CALL_END)
+                    out.append(self._open_call() + CALL_END)
                     self.buf = b[self.sp:] + self.buf
                     self.body = ""
                     self.mode = "text"
@@ -2109,9 +2357,6 @@ class NemoChonkRewriter:
                 except ValueError:
                     self.st = "broken"
                     continue
-                if not self.streamed:
-                    out.append(self._close() + CALL_START + self.name)
-                    self.streamed = True
                 self.sp, self.st = k.end(), "acolon"
             elif self.st == "acolon":
                 while self.sp < len(b) and b[self.sp] in self._WS:
@@ -2129,19 +2374,22 @@ class NemoChonkRewriter:
                     break
                 head = ARG_KEY + self.akey + ARG_KEY_END + ARG_VAL
                 if b[self.sp] == '"':
-                    out.append(head + '"')
+                    out.append(self._open_call() + head + '"')
                     self.sp, self.st, self.esc = self.sp + 1, "astr", False
                     continue
                 try:
                     v, e = dec.raw_decode(b, self.sp)
                 except ValueError:
                     break
-                j = e
-                while j < len(b) and b[j] in self._WS:
-                    j += 1
-                if j >= len(b) or b[j] not in ",}":
-                    break
-                out.append(head + json.dumps(v, ensure_ascii=False).replace("<", "\\u003c") + ARG_VAL_END)
+                # Containers ([...], {...}) are self-delimited once raw_decode succeeds; primitives (numbers,
+                # booleans, null) wait for a delimiter unless the stream has ended (final=True).
+                if b[self.sp] not in "[{":
+                    j = e
+                    while j < len(b) and b[j] in self._WS:
+                        j += 1
+                    if not final and (j >= len(b) or (b[j] not in ",}" and not b[j:].startswith(NC_CALL))):
+                        break
+                out.append(self._open_call() + head + json.dumps(v, ensure_ascii=False).replace("<", "\\u003c") + ARG_VAL_END)
                 self.sp, self.st = e, "akey"
             elif self.st == "astr":
                 j, esc = self.sp, self.esc
@@ -2631,6 +2879,8 @@ class OutputParser:
         if self.finished:
             return []
         if self.dsml is not None:
+            if self.state == "reasoning" and isinstance(self.dsml, DsmlRewriter):
+                return self._feed(delta)   # keep the model's own DSML in reasoning (never the GLM rewrite)
             delta = self.dsml.feed(delta)
         return self._feed(delta)
 
@@ -2691,6 +2941,10 @@ class OutputParser:
                 self.buf = after
                 self.state, self.lead = "content", True
                 self.fence, self.line, self.ticks = "", "", 0
+                if isinstance(self.dsml, DsmlRewriter):
+                    # (only the DSML rewriter is bypassed while reasoning - its text arrives raw;
+                    # the other rewriters were fed all along, their buf is already rewritten)
+                    self.buf = self.dsml.feed(self.buf)
             elif self.state == "content":
                 if self.lead and self.dsml is None:              # legacy GLM/Qwen newline policy
                     stripped = self.buf.lstrip("\n" if self.q4 is None else qwen4moe_chat.SPACE)

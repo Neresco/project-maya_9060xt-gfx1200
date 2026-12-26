@@ -4,6 +4,19 @@
 if(NOT DEFINED CMAKE_HIP_ARCHITECTURES OR CMAKE_HIP_ARCHITECTURES STREQUAL "")
   set(CMAKE_HIP_ARCHITECTURES gfx1100 CACHE STRING "Maya HIP target architecture(s), e.g. gfx1100 or gfx1100;gfx1201")
 endif()
+# ROCm 7.17's clang 24 headers use OCML aliases in hip_bf16.h that the newer device library no longer declares.
+# Map them to HIP's device math; older toolchains declare them already and need no defines.
+if(CMAKE_HIP_COMPILER)
+  execute_process(COMMAND "${CMAKE_HIP_COMPILER}" --version OUTPUT_VARIABLE _maya_hipcc_version
+                  ERROR_QUIET)
+  if(_maya_hipcc_version MATCHES "clang version ([0-9]+)")
+    if(CMAKE_MATCH_1 GREATER_EQUAL 24)
+      add_compile_definitions(__ocml_exp10_f32=exp10f __ocml_log_f32=logf
+                              __ocml_log10_f32=log10f __ocml_log2_f32=log2f)
+      message(STATUS "HIP: mapping clang 24+ OCML aliases to device math")
+    endif()
+  endif()
+endif()
 # The following architecture classifications describe upstream Strata, not Maya model validation.
 # Validated on real cards: gfx1100 (RX 7900 XT / XTX) and gfx1201 (RX 9070 / 9070 XT, Radeon AI PRO R9700) by the
 # maintainers; gfx1101 (RX 7800 XT, #254) and gfx1200 (RX 9060 XT, #256) by their owners. gfx1102 (RX 7600) has the

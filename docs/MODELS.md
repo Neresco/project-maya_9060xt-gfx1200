@@ -8,6 +8,7 @@ special about it. Back to the [README](../README.md).
 - [GLM-5.3 (744B)](#glm-53-744b)
 - [DeepSeek-V4.1-Flash-1017](#deepseek-v41-flash-1017)
 - [MiniMax-M3.1-Flash](#minimax-m31-flash)
+- [Hy4.1-Flash](#hy41-flash)
 - [Hy4-Flash](#hy4-flash)
 - [Inkling-2-Mini](#inkling-2-mini)
 - [Inkling-2-Small](#inkling-2-small)
@@ -218,6 +219,16 @@ pictures and drafting, on NVIDIA and AMD alike.
 
 Its engine settings: [SETTINGS.md](SETTINGS.md#minimax-m31-flash).
 
+## Hy4.1-Flash
+
+**[Hy4.1-Flash](https://huggingface.co/tencent/Hy4.1-flash)** (Tencent's Hy4.1-flash; 220 B parameters: 155.5 B language
+backbone with 512 experts a layer, 63.5 B of n-gram "Engram" tables, and a vision encoder) uses the same `maya-hy4`
+engine family as Hy4-Flash.
+
+- **Status:** all four Maya GGUFs (including the 43.6 GB Maya-XS 8 GB layout for cards under ~10 GB VRAM), the shared 63.4 GB FP8 Engram n-gram table, 1.32 GB BF16 scales file, and on-demand Q8_0 vision projector (`mmproj`) are live on **[peasantsmith/Hy4.1-Flash-Maya-GGUF](https://huggingface.co/peasantsmith/Hy4.1-Flash-Maya-GGUF)**.
+- **Setup IDs:** `hy4.1-flash-maya-xs` (44.8 GB standard trunk, or 43.6 GB 8 GB layout auto-selected under ~10 GB VRAM), `hy4.1-flash-maya-s` (53.0 GB trunk), `hy4.1-flash-maya-m` (68.4 GB trunk), `hy4.1-flash-maya-l` (89.5 GB trunk). Legacy `hy4-flash-*` IDs and existing installs continue to work unchanged.
+- **KV cache & refusal ablation:** defaults to 8-bit KV (`--kv q8`) with TP shadow-KV DFly2 streaming up to 1M context, and supports opt-in per-request refusal ablation (`--ablate FILE`, off by default with zero overhead when disabled).
+
 ## Hy4-Flash
 
 The setup also offers **[Hy4-Flash](https://huggingface.co/tencent/Hy4-flash)** (Tencent's Hy4-flash; 220 B
@@ -233,15 +244,6 @@ model-as-a-service providers) on an engine of its own (`maya-hy4`; base NVIDIA e
 | **[Hy4-Flash · Maya-S](https://huggingface.co/peasantsmith/Hy4-Flash-Maya-GGUF)** (`hy4-flash-maya-s`): the routed experts in 2 bits on layers 1-23 and 3 bits on layers 24-41 - for PCs with about 68-80 GB of RAM + VRAM | 53.0 GB, and the same n-gram table; about 116 GB of disk in all | NVIDIA from the V100 on, cards from 12 GB; Linux and Windows |
 | **[Hy4-Flash · Maya-M](https://huggingface.co/peasantsmith/Hy4-Flash-Maya-GGUF)** (`hy4-flash-maya-m`): the routed experts in 3 bits (4 bits on 7 layers) - for PCs with about 80-96 GB of RAM + VRAM | 68.4 GB, and the same n-gram table; about 132 GB of disk in all | NVIDIA from the V100 on, cards from 12 GB; Linux and Windows |
 | **[Hy4-Flash · Maya-L](https://huggingface.co/peasantsmith/Hy4-Flash-Maya-GGUF)** (`hy4-flash-maya-l`): the routed experts in 4 bits (5 bits on 5 layers) - for PCs with about 104-128 GB of RAM + VRAM | 89.5 GB, and the same n-gram table; about 153 GB of disk in all | NVIDIA from the V100 on, cards from 12 GB; Linux and Windows |
-| **[Hy4-Flash · Uncensored Q6_K](https://huggingface.co/heabsy/Hy4-flash-Uncensored-GGUF)** (`hy4-flash-uncensored-q6_k`): heabsy's Uncensored fine-tune, Q6_K experts and dense matrices - for PCs with about 180-230 GB of RAM + VRAM | 136 GB, and Maya's n-gram table (63.4 GB); about 199 GB of disk in all | NVIDIA from the V100 on, and AMD on Linux; experimental |
-
-The Uncensored set's own second shard is Q8_0; maya-hy4 reads F8_E4M3 Engram rows, so the setup uses Maya's
-F8 n-gram table with the Q6_K trunk instead. Its attention and shared-expert matrices were BF16, which maya-hy4
-does not take there; `tools/hy4/requant_bf16_matrices.py` requantized those matrices to Q8_0 (the Q6_K experts,
-F32 norms and BF16 output head are unchanged). Its folder also needs Maya's Q3_K MTP block and Q8_0 vision file;
-`./maya.sh --setup --backend hip --model hy4-flash-uncensored-q6_k --model-dir <folder>` checks all four files,
-builds the pack and writes `maya-hy4-flash-uncensored-q6_k.json`. The 63 GB n-gram table is read from the SSD on
-every token, so keep the folder on NVMe, not a spinning drive.
 
 The setup recommends a size by the PC's RAM + VRAM. Quality figures are on
 the [model card](https://huggingface.co/peasantsmith/Hy4-Flash-Maya-GGUF).
@@ -260,7 +262,7 @@ the [model card](https://huggingface.co/peasantsmith/Hy4-Flash-Maya-GGUF).
   VRAM at 4K / 8K context, and about 7.0 / 7.1 GiB at 16K / 32K, where the engine keeps the context's cache in 8
   bits by itself (the setup says so). A card with less than about 7 GB cannot run it.
 - **Set up for your PC:** the setup checks the PC, picks the layout and the context that fit the card (4K to 1M,
-  each offered where it fits the card's VRAM; run end to end up to 32K so far), downloads the model file and
+  each offered where it fits the card's VRAM; run end to end up to 256K so far), downloads the model file and
   the n-gram table from Maya's repo, builds the engine's index of them (the pack) and the engine, and writes
   `maya-hy4-flash-maya-xs.json`. `--model-dir <folder>` uses files you already have (checked by size and sha256).
 - **Tencent's own settings:** temperature 0.9, top-p 1.0, no top-k, with the release's own chat template (inside the
@@ -435,7 +437,7 @@ hybrid Gated-Delta-Product + sparse attention, up to 1 M context, built-in MTP d
 - **Drafting:** uses the model's built-in MTP block (`--drafting mtp` / `auto`) with adaptive cost-aware draft depth
   and fast suffix prompt lookup; every drafted token is verified by the model, keeping greedy answers identical.
 - **Text and pictures:** `mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf` (`3.34 GB`) runs on demand on CUDA, HIP, SYCL, or CPU with zero persistent VRAM held between pictures; one request at a time.
-- **Thinking length and budget:** Mistral 5 Nano thinks at length on hard tasks (a coding answer can take 5,000–6,000 tokens at the default level): leave `max_tokens` unset or at `8,192` or more, pick a lower thinking level, or set `thinking_budget` / `reasoning_budget` with `answer_reserve` (or Anthropic `thinking.budget_tokens`) to cap thinking and reserve tokens for the final answer.
+- **Thinking length and budget:** Mistral 5 Nano thinks at length on hard tasks (a coding answer can take 5,000–6,000 tokens at the default level): leave `max_tokens` unset or at `8,192` or more, pick a lower thinking level, or pass per-request `thinking_budget` (alias `reasoning_budget`; `0` disables the cap for that request) and optional `answer_reserve` on `/v1/chat/completions`, `/v1/responses`, or `/v1/messages` to cap thinking and reserve tokens for the final answer without changing the server default. On Anthropic `/v1/messages`, `thinking.budget_tokens` selects the reasoning effort level (`<2048` low, `<8192` high, `>=8192` max); add `thinking_budget` / `reasoning_budget` if you also want a numeric token cap.
 - **Refusal ablation (opt-in):** setup downloads the pinned single direction file (layer 25, scale `1.75`, shared across Maya-L, Maya-M, and Maya-S) and leaves it **off by default** (bit-identical to plain runs when off); switch it on from the **Models** page or per request with `"ablate"`.
 
 ## Community quants of GLM-5.3-Flash

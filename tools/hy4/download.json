@@ -80,17 +80,27 @@
    "drafter": {"Maya-L/Hy4-Flash-Maya-L-drafter.dfly2": [898772352, "c856ae476a42ea69ec1f958ca70b96238fd6356f123914ecde497fac3116ab45"]},
    "plan": {"chunk": 1024, "reserve_gb": 0.75, "need_gib": {"4096": 9.97, "8192": 10.26, "32768": 11.12}}
   },
-  "Hy4-Flash-Uncensored Q6_K": {
-   "_": "heabsy's Uncensored fine-tune of Tencent's Hy4-flash: the same hy_v4_flash geometry (512 experts, 16 a token). Its Q8_0 Engram shard is not readable by maya-hy4, so this set uses Maya's F8_E4M3 n-gram table (one file for every set) instead; the trunk is the Q6_K one from the same repo.",
-   "about": "heabsy's Uncensored Q6_K: Q6_K experts, attention and shared-expert matrices requantized to Q8_0, F32 norms; with Maya's F8 n-gram table, the Q3_K MTP draft block and the Q8_0 vision tower",
-   "source": "heabsy's Uncensored GGUF",
-   "repo": "heabsy/Hy4-flash-Uncensored-GGUF",
-   "revision": "ffa035abb0ebe7cf4379708374330ffbf4c703c2",
-   "license": "heabsy's LICENSE.md and Tencent Hy License",
-   "memory_gb": 200,
-   "for_gb": [180, 230],
+  "Hy4.1-Flash-Local-Maya-L": {
+   "dir": "Hy4.1-Flash-Maya-L",
+   "about": "local quant of the BF16 Hy4.1-Flash release: routed experts IQ4_XS (4 bits), Q5_K (5 bits) on 5 layers; attention, head and shared expert Q8_0; Maya's F8 n-gram table and the shared vision tower; no MTP block of its own",
+   "source": "locally converted Hy4.1-Flash BF16 release",
+   "mtp": false,
+   "memory_gb": 100,
+   "for_gb": [104, 128],
    "files": {
-    "Hy4-flash-Uncensored-Q6_K-00001-of-00002.gguf": [129888754816, "663610570af0865e6e41443060d9fcbe01bebaab6a57b6cf43fa83435b5df7ec"]
+    "Hy4.1-Flash-Maya-L/Hy4.1-Flash-Maya-L-IQ4_XS-00001-of-00002.gguf": [89512254176, "e12946474099cae30484a1506f5064f67163c2503dcb9a7cea0b676df6647e7b"]
+   },
+   "plan": {"chunk": 1024, "reserve_gb": 0.75, "need_gib": {"4096": 9.97, "8192": 10.26, "32768": 11.12}}
+  },
+  "Hy4.1-Flash-Unbound-Maya-L": {
+   "dir": "Hy4.1-Flash-Unbound-Maya-L",
+   "about": "local quant of the BF16 Hy4.1-Flash-Unbound release: routed experts IQ4_XS (4 bits), Q5_K (5 bits) on 5 layers; attention, head and shared expert Q8_0; Maya's F8 n-gram table and the shared vision tower; no MTP block of its own",
+   "source": "locally converted Hy4.1-Flash-Unbound BF16 release",
+   "mtp": false,
+   "memory_gb": 100,
+   "for_gb": [104, 128],
+   "files": {
+    "Hy4.1-Flash-Unbound-Maya-L/Hy4.1-Flash-Unbound-Maya-L-IQ4_XS-00001-of-00002.gguf": [89512254784, "e525335b7771524ac8ba598efb72f13e35c0be1f37ff6ccae2db1b6d9d2e64da"]
    },
    "plan": {"chunk": 1024, "reserve_gb": 0.75, "need_gib": {"4096": 9.97, "8192": 10.26, "32768": 11.12}}
   }

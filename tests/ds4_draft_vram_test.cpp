@@ -377,6 +377,175 @@ void test_checkpoint_snap_protects_non_snapshot_draft_allowance_and_effective_fr
           "617 MiB effective free accepts 5 marks when drafting is off");
 }
 
+void test_checkpoint_snap_default_reserve_and_warmed_drafting() {
+    using namespace maya::ds4;
+    using namespace maya::vramlate;
+    constexpr size_t kMiB = (size_t) 1u << 20;
+    const size_t res_def = 600u * kMiB;
+    const size_t draft_res = 128u * kMiB;
+
+    // Default reserve (!asked, late==0): deducts kSpare (128 MiB) -> 472 MiB floor (monotonic in free VRAM).
+    check(checkpoint_snap_effective_reserve(res_def, 0u, false, kSpare) == 472u * kMiB,
+          "default reserve with late==0 allows kSpare slack for startup + snapshots");
+    // Explicit --vram-reserve (asked==true) or active vram-late pad (late>0) keep full reserve untouched.
+    check(checkpoint_snap_effective_reserve(res_def, 0u, true, kSpare) == res_def,
+          "explicit --vram-reserve keeps full reserve");
+    check(checkpoint_snap_effective_reserve(res_def, 64u * kMiB, false, kSpare) == res_def,
+          "active vram-late pad keeps full reserve");
+    check(checkpoint_snap_effective_reserve(128u * kMiB, 0u, false, kSpare) == 128u * kMiB,
+          "reserve == kSpare is never reduced");
+    check(checkpoint_snap_effective_reserve(64u * kMiB, 0u, false, kSpare) == 64u * kMiB,
+          "reserve < kSpare is never reduced");
+    check(checkpoint_snap_effective_reserve(200u * kMiB, 0u, false, kSpare) == kSpare,
+          "default reserve never drops below kSpare");
+
+    // Outstanding drafting reserve drops to 0 only after runtime drafting/verify have warmed once.
+    check(checkpoint_snap_outstanding_draft_reserve(draft_res, false) == draft_res,
+          "unwarmed drafting protects full draft_reserve");
+    check(checkpoint_snap_outstanding_draft_reserve(draft_res, true) == 0u,
+          "warmed drafting does not double-charge already-materialized scratch");
+
+    // DeepSeek-V4.1-Flash geometry (40 layers, win=128, win_rb=528, 3 kv_src ratio=2): snap1 ~= 2.60 MiB.
+    std::vector<SnapLayerSpec> v41;
+    v41.reserve(40);
+    for (int il = 0; il < 40; ++il)
+        v41.push_back(SnapLayerSpec{0, (il == 2 || il == 8 || il == 14) ? 2 : 0, 0});
+
+    // Startup on default 600 MiB reserve with 39 MiB post-plan startup take -> 689 MiB free (unwarmed):
+    // 3 live positions (~7.8 MiB) fit cleanly while still keeping 472 + 125.4 = 597.4 MiB protected.
+    const size_t eff_def = checkpoint_snap_effective_reserve(res_def, 0u, false, kSpare);
+    const auto keep_cold = checkpoint_snap_keep_bytes(
+        v41, {eff_def}, {checkpoint_snap_outstanding_draft_reserve(draft_res, false)}, 128, 528, 512);
+    check(checkpoint_snap_fits_room(v41, {689u * kMiB}, keep_cold, 3, 128, 528, 512),
+          "689 MiB free on default 600 MiB reserve fits 3 V4.1-Flash marks before drafting");
+    // Desktop VRAM spike leaving 509 MiB free is still rejected before drafting warms.
+    check(!checkpoint_snap_fits_room(v41, {509u * kMiB}, keep_cold, 3, 128, 528, 512),
+          "509 MiB free still rejects unwarmed marks to protect full draft_reserve");
+
+    // Explicit --vram-reserve 380 (with 32-MiB late step leaving 528 MiB at load) after Request 1 consumed 110 MiB -> 418 MiB free:
+    // warmed drafting allows 1 extra win=1024 mark (21 MiB) while still blocking 5 marks (105 MiB).
+    std::vector<SnapLayerSpec> w1024;
+    w1024.reserve(40);
+    for (int il = 0; il < 40; ++il) w1024.push_back(SnapLayerSpec{0, il < 6 ? 16 : 0, 0});
+    const size_t res_exp = 380u * kMiB;
+    const auto keep_warm = checkpoint_snap_keep_bytes(
+        w1024, {checkpoint_snap_effective_reserve(res_exp, 320u * kMiB, true, kSpare)},
+        {checkpoint_snap_outstanding_draft_reserve(draft_res, true)}, 1024, 528, 512);
+    check(checkpoint_snap_fits_room(w1024, {418u * kMiB}, keep_warm, 1, 1024, 528, 512),
+          "warmed explicit 380 MiB reserve at 418 MiB free accepts 1 mark (21 MiB)");
+    check(!checkpoint_snap_fits_room(w1024, {418u * kMiB}, keep_warm, 5, 1024, 528, 512),
+          "warmed explicit 380 MiB reserve at 418 MiB free still rejects 5 marks (105 MiB)");
+
+    // Mixed multi-GPU: dev0 has late==0 (default slack -> 472 MiB), dev1 has late==64 MiB (full 600 MiB).
+    check(checkpoint_snap_effective_reserve(res_def, 0u, false, kSpare) == 472u * kMiB &&
+              checkpoint_snap_effective_reserve(res_def, 64u * kMiB, false, kSpare) == 600u * kMiB,
+          "multi-GPU applies default-reserve slack per device independently");
+}
+
+void test_dspark_auto_yield_policy() {
+    using namespace maya::ds4;
+    DsparkAutoYieldInput in;
+    check(!dspark_auto_yield(in), "auto-yield disabled by default");
+    in.enabled = true;
+    in.main_want = 100.0;
+    in.main_budget = 40.0;
+    in.threshold = 0.60;
+    check(dspark_auto_yield(in), "enabled fit 0.40 below 0.60 yields DSpark");
+    in.main_budget = 60.0;
+    check(!dspark_auto_yield(in), "fit exactly at 0.60 does not yield (strict <)");
+    in.main_budget = 59.999;
+    check(dspark_auto_yield(in), "fit just below 0.60 yields");
+    in.explicit_cap = true;
+    check(!dspark_auto_yield(in), "explicit MAYA_DS4_DRAFT_VRAM cap wins over auto-yield");
+    in.explicit_cap = false;
+    in.enabled = false;
+    in.main_budget = 0.0;
+    check(!dspark_auto_yield(in), "disabled never yields even with zero budget");
+    in.enabled = true;
+    in.main_want = 0.0;
+    check(!dspark_auto_yield(in), "no main experts -> no auto-yield");
+    in.main_want = 100.0;
+    in.main_budget = 50.0;
+    in.threshold = 0.50;
+    check(!dspark_auto_yield(in), "fit at threshold 0.50 does not yield");
+    in.threshold = 0.70;
+    check(dspark_auto_yield(in), "fit 0.50 is below threshold 0.70");
+    in.threshold = 0.0;
+    check(!dspark_auto_yield(in), "zero/invalid threshold never yields");
+    check(dspark_main_fit(25.0, 100.0) == 0.25, "fit = budget / want");
+    check(dspark_main_fit(25.0, 0.0) == 0.0, "fit is 0 when want is 0");
+    check(dspark_auto_yield_keep(0, 128, 100000.0, 100.0) == 0, "hot 0 keeps no DSpark experts");
+    check(dspark_auto_yield_keep(4, 128, 100000.0, 100.0) == 4, "hot 4 kept when room allows");
+    check(dspark_auto_yield_keep(8, 128, 500.0, 100.0) == 5, "hot capped by remaining room slots");
+    check(dspark_auto_yield_keep(200, 128, 100000.0, 100.0) == 128, "hot capped by block expert count");
+    check(dspark_auto_yield_keep(4, 0, 100000.0, 100.0) == 0, "no block experts -> keep 0");
+    check(dspark_auto_yield_keep(4, 128, -1.0, 100.0) == 0, "negative room -> keep 0");
+    check(dspark_auto_yield_keep(4, 128, 1e300, 1e-300) == 4,
+          "huge room/ucount quotient clamps to hot before the int cast (no UB)");
+    check(dspark_auto_yield_keep(200, 128, 1e300, 1e-300) == 128,
+          "huge quotient clamps to the block's experts before the int cast");
+}
+
+void test_hip_low_reserve_late_floor_and_guard_2162() {
+    using namespace maya::ds4;
+    using namespace maya::vramlate;
+    constexpr size_t kMiB = (size_t) 1u << 20;
+    constexpr size_t k24GiB = (size_t) 24560u * kMiB;
+
+    // #2162: Discrete 24 GB HIP card (RX 7900 XTX, gfx1100) with --reserve-mib 256 holds a 256 MiB cold-start
+    // late floor beside the reserve (512 MiB total headroom) so ROCr lazy code-object loading and rocBLAS
+    // workspaces do not exhaust VRAM on the first request.
+    check(hip_cold_late_floor_bytes(256u * kMiB, k24GiB, true, false, false) == 256u * kMiB,
+          "HIP discrete --reserve-mib 256 keeps 256 MiB cold late floor (512 MiB total)");
+    check(hip_cold_late_floor_bytes(300u * kMiB, k24GiB, true, false, false) == 224u * kMiB,
+          "HIP discrete --reserve-mib 300 rounds cold floor up to 32 MiB step (224 MiB)");
+    check(hip_cold_late_floor_bytes(512u * kMiB, k24GiB, true, false, false) == 0u,
+          "HIP discrete --reserve-mib 512 needs no extra cold floor");
+    check(hip_cold_late_floor_bytes(600u * kMiB, k24GiB, true, false, false) == 0u,
+          "HIP discrete default --reserve-mib 600 unchanged (0 extra floor)");
+    // Non-HIP (CUDA), integrated UMA APU (Gorgon Halo), and explicit MAYA_DS4_LATE_MB override keep 0.
+    check(hip_cold_late_floor_bytes(256u * kMiB, k24GiB, false, false, false) == 0u,
+          "CUDA --reserve-mib 256 gets 0 HIP floor");
+    check(hip_cold_late_floor_bytes(256u * kMiB, k24GiB, true, true, false) == 0u,
+          "HIP integrated UMA APU gets 0 discrete floor");
+    check(hip_cold_late_floor_bytes(256u * kMiB, k24GiB, true, false, true) == 0u,
+          "explicit MAYA_DS4_LATE_MB override bypasses HIP cold floor");
+    // Tiny hypothetical card caps floor at total_vram / 4.
+    check(hip_cold_late_floor_bytes(0u, 1024u * kMiB, true, false, false) == 256u * kMiB,
+          "HIP cold floor capped at total_vram / 4");
+
+    // Post-load headroom risk classifier for discrete HIP cards under low --reserve-mib.
+    check(hip_post_load_headroom_risk(180u * kMiB, 256u * kMiB, true, false) == 2,
+          "HIP discrete <192 MiB free with --reserve-mib 256 is critical (refuse cleanly)");
+    check(hip_post_load_headroom_risk(228u * kMiB, 256u * kMiB, true, false) == 1,
+          "HIP discrete 228 MiB free with --reserve-mib 256 is risky (warn)");
+    check(hip_post_load_headroom_risk(400u * kMiB, 256u * kMiB, true, false) == 0,
+          "HIP discrete >=384 MiB free with --reserve-mib 256 is safe");
+    check(hip_post_load_headroom_risk(180u * kMiB, 512u * kMiB, true, false) == 0,
+          "HIP discrete --reserve-mib 512 is not flagged by low-reserve guard");
+    check(hip_post_load_headroom_risk(180u * kMiB, 256u * kMiB, false, false) == 0,
+          "CUDA is not flagged by HIP low-reserve guard");
+    check(hip_post_load_headroom_risk(180u * kMiB, 256u * kMiB, true, true) == 0,
+          "HIP integrated UMA is not flagged by discrete HIP guard");
+
+    // vram_late shortfall detection at --reserve-mib 256: #2162 reported 228 MiB and 210 MiB free (short by
+    // 28 and 46 MiB) silently passing without warning or restart because of the flat 64 MiB tolerance.
+    {
+        Gpu g0;
+        const Step s0 = maya::vramlate::check(g0, 228u * kMiB, k24GiB, 256u * kMiB, true);
+        check(s0.moved && s0.short_ && s0.want == (int64_t) (32u * kMiB),
+              "228 MiB free vs explicit 256 MiB reserve triggers short_ warning/restart");
+        Gpu g1;
+        const Step s1 = maya::vramlate::check(g1, 210u * kMiB, k24GiB, 256u * kMiB, true);
+        check(s1.moved && s1.short_ && s1.want == (int64_t) (64u * kMiB),
+              "210 MiB free vs explicit 256 MiB reserve triggers short_ warning/restart");
+        Gpu g2;
+        const Step s2 = maya::vramlate::check(g2, 245u * kMiB, k24GiB, 256u * kMiB, true);
+        check(s2.moved && !s2.short_ && s2.want == (int64_t) (32u * kMiB),
+              "tiny 11 MiB dip (<16 MiB tol) updates vram-late without spurious restart");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -387,6 +556,9 @@ int main() {
     test_vram_late_interaction_no_double_count_and_no_oscillation();
     test_multi_mark_checkpoint_snapshots_per_owner_and_no_double_charge();
     test_checkpoint_snap_protects_non_snapshot_draft_allowance_and_effective_free();
+    test_checkpoint_snap_default_reserve_and_warmed_drafting();
+    test_dspark_auto_yield_policy();
+    test_hip_low_reserve_late_floor_and_guard_2162();
     if (g_fail != 0) {
         std::fprintf(stderr, "ds4_draft_vram_test: %d failure(s)\n", g_fail);
         return 1;

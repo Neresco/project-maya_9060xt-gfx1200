@@ -75,6 +75,19 @@ inline std::vector<size_t> checkpoint_snap_additional_bytes(const std::vector<Sn
     return need;
 }
 
+// Default reserve with late_b == 0 absorbs small startup allocations within spare_b;
+// explicit --vram-reserve or active vram-late keep the full reserve_b.
+inline size_t checkpoint_snap_effective_reserve(size_t reserve_b, size_t late_b, bool reserve_asked,
+                                                size_t spare_b) {
+    if (reserve_asked || late_b > 0 || reserve_b <= spare_b) return reserve_b;
+    return std::max(spare_b, reserve_b - spare_b);
+}
+
+// Unmaterialized drafting scratch reserve; drops to zero once draft/verify have allocated their scratch.
+inline size_t checkpoint_snap_outstanding_draft_reserve(size_t draft_reserve_b, bool draft_warmed) {
+    return draft_warmed ? 0u : draft_reserve_b;
+}
+
 // Compute per-device protected VRAM floor for optional multi-mark checkpoint snapshots:
 // keeps each device's ordinary reserve PLUS the non-snapshot portion of its drafting reserve
 // (draft_reserve minus the single snapshot position already budgeted inside draft_reserve),
@@ -200,6 +213,38 @@ inline bool draft_late_allow_shrink(size_t draft_reserve_b, bool loaded) {
     return draft_reserve_b == 0 || loaded;
 }
 
+// (#2162) Minimum post-plan late-allocation headroom floor on discrete HIP GPUs (e.g. RX 7900 XTX 24 GB)
+// when --reserve-mib is below 512 MiB on a cold start (before vram-late.txt has measured late allocations).
+// ROCm/HIP lazy code-object loading, rocBLAS/hipBLASLt workspaces, and post-plan runtime scratch can exhaust
+// a low reserve (e.g. 256 MiB) and fail on the first request with HSA_STATUS_ERROR_INVALID_CODE_OBJECT
+// ("no kernel image"). Returns extra bytes to hold beside reserve_b (32 MiB steps, capped at min(1 GiB, tot/4));
+// returns 0 on CUDA, integrated UMA APUs, explicit MAYA_DS4_LATE_MB overrides, or reserve_b >= 512 MiB.
+inline size_t hip_cold_late_floor_bytes(size_t reserve_b, size_t total_vram_b, bool is_hip,
+                                        bool is_integrated, bool fixed_override) {
+    if (!is_hip || is_integrated || fixed_override) return 0u;
+    constexpr size_t kHipMinTotalHeadroom = (size_t) 512u << 20;
+    if (reserve_b >= kHipMinTotalHeadroom) return 0u;
+    const size_t raw = draft_round_up_step(kHipMinTotalHeadroom - reserve_b);
+    const size_t cap = total_vram_b > 0 ? std::min((size_t) 1024u << 20, total_vram_b / 4u) : raw;
+    return std::min(raw, cap);
+}
+
+// (#2162) Startup safety check for discrete HIP GPUs after load + BLAS warmup finish:
+//   2 = critical (< 192 MiB free with low reserve): refuse start cleanly with an actionable error instead of
+//       letting the first request crash with HSA_STATUS_ERROR_INVALID_CODE_OBJECT ("no kernel image");
+//   1 = risky (< 384 MiB free with low reserve < 512 MiB): emit an explicit warning to raise --reserve-mib;
+//   0 = safe (or non-HIP / integrated UMA).
+inline int hip_post_load_headroom_risk(size_t free_b, size_t reserve_b, bool is_hip, bool is_integrated) {
+    if (!is_hip || is_integrated) return 0;
+    constexpr size_t kHipMinTotalHeadroom = (size_t) 512u << 20;
+    constexpr size_t kHipWarnFree         = (size_t) 384u << 20;
+    constexpr size_t kHipCriticalFree     = (size_t) 192u << 20;
+    if (reserve_b >= kHipMinTotalHeadroom) return 0;
+    if (free_b < kHipCriticalFree) return 2;
+    if (free_b < kHipWarnFree) return 1;
+    return 0;
+}
+
 // Exact per-member slot trimming for a multi-GPU TP group (EXL3 uneven split128, GGUF uneven blocks, or FITQ):
 // Each entry represents a layer in the group with its current planned n_vram, whether it is split across all TP
 // members (`split == true`, e.g. trunk layers) or single-device (`split == false`, e.g. MTP blocks), and the exact
@@ -243,6 +288,42 @@ inline bool trim_tp_member_slots(std::vector<TpTrimLayer>& layers, const std::ve
         if (trimmed_per_member != nullptr) (*trimmed_per_member)[mi] = trimmed;
     }
     return true;
+}
+
+// ---- DSpark auto-yield policy ------------------------------------------------------------------
+// Pure host policy (no CUDA): called by place_experts() after the main layers' mixed-precision placements and
+// before the DSpark blocks take room. If the main trunk's routed experts fit less than `threshold` of their
+// bytes in the group's tightest member's remaining room, keep DSpark's routed experts off VRAM (or only
+// `hot` per block) so the trunk gets the room. Explicit MAYA_DS4_DRAFT_VRAM always wins over the auto rule.
+struct DsparkAutoYieldInput {
+    bool enabled = false;       // MAYA_DS4_DSPARK_AUTO_YIELD (default false)
+    bool explicit_cap = false;  // MAYA_DS4_DRAFT_VRAM set: explicit per-block caps win
+    double main_budget = 0.0;   // min member room for the group's main experts, bytes (pre-DSpark)
+    double main_want = 0.0;     // sum of main routed expert bytes (ucount * n_exp)
+    double threshold = 0.60;    // auto-yield when fit is strictly below this
+};
+
+inline double dspark_main_fit(double main_budget, double main_want) {
+    return main_want > 0.0 ? main_budget / main_want : 0.0;
+}
+
+inline bool dspark_auto_yield(const DsparkAutoYieldInput& in) {
+    if (!in.enabled || in.explicit_cap) return false;
+    if (!(in.main_want > 0.0) || !(in.main_budget >= 0.0)) return false;
+    if (!(in.threshold > 0.0)) return false;
+    return in.main_budget < in.threshold * in.main_want;
+}
+
+// How many of one DSpark block's experts the auto-yield path may keep in VRAM: `hot` requested, capped by the
+// block's expert count and by the member's remaining room. hot <= 0 (default) keeps none (all on CPU/RAM).
+inline int dspark_auto_yield_keep(int hot, int n_exp, double member_room, double ucount) {
+    if (hot <= 0 || n_exp <= 0 || !(member_room > 0.0) || !(ucount > 0.0)) return 0;
+    const int cap = std::min(hot, n_exp);
+    // Clamp before the cast: with a tiny ucount the quotient can exceed INT_MAX or be infinite, and a
+    // floating value out of int's range converted to int is undefined behaviour.
+    const double raw = member_room / ucount;
+    const int room_slots = raw >= (double) cap ? cap : std::max(0, (int) raw);
+    return std::min(cap, room_slots);
 }
 
 }  // namespace maya::ds4
