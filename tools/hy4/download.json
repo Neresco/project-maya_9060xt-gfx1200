@@ -95,12 +95,12 @@
   "Hy4.1-Flash-Unbound-Maya-L": {
    "dir": "Hy4.1-Flash-Unbound-Maya-L",
    "about": "local quant of the BF16 Hy4.1-Flash-Unbound release: routed experts IQ4_XS (4 bits), Q5_K (5 bits) on 5 layers; attention, head and shared expert Q8_0; Maya's F8 n-gram table and the shared vision tower; no MTP block of its own",
-   "source": "locally converted Hy4.1-Flash-Unbound BF16 release",
+   "source": "locally quantized Hy4.1-Flash-Unbound F16 GGUF (llama.cpp b13725)",
    "mtp": false,
    "memory_gb": 100,
    "for_gb": [104, 128],
    "files": {
-    "Hy4.1-Flash-Unbound-Maya-L/Hy4.1-Flash-Unbound-Maya-L-IQ4_XS-00001-of-00002.gguf": [89512254784, "e525335b7771524ac8ba598efb72f13e35c0be1f37ff6ccae2db1b6d9d2e64da"]
+    "Hy4.1-Flash-Unbound-Maya-L/Hy4.1-Flash-Unbound-Maya-L-IQ4_XS-00001-of-00002.gguf": [89512254784, "a0e369436bbc4949cd1fb50ac9e9b94019a21520c5a19c414858f82105a592a0"]
    },
    "plan": {"chunk": 1024, "reserve_gb": 0.75, "need_gib": {"4096": 9.97, "8192": 10.26, "32768": 11.12}}
   }
